@@ -228,10 +228,10 @@ test("recent patients show their screening consent", async () => {
   expect(within(row).getByText("AD-00009")).toBeInTheDocument();
 });
 
-test("voice assist is available on registration and does not replace typing submit", async () => {
+test("patient registration stays text-based and keeps the normal submit action", async () => {
   renderRegistration();
-  expect(await screen.findByRole("region", { name: "Voice assist" })).toBeInTheDocument();
-  expect(screen.getByText(/Privacy notice/i)).toBeInTheDocument();
+  expect(await screen.findByLabelText("Patient name")).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Voice assist" })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Recognized text (editable)")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Register patient" })).toBeInTheDocument();
-  expect(screen.getByLabelText("Recognized text (editable)")).toBeInTheDocument();
 });

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   ImagePlus,
@@ -11,8 +11,11 @@ import {
   X,
 } from "lucide-react";
 import api from "../../services/api";
+import { useAuth } from "../../context/AuthContext";
 import { useLanguage } from "../../i18n/LanguageContext";
+import { useLocation } from "react-router-dom";
 import {
+  cancelAzureSpeech,
   speakAzureText,
   unlockAzureAudio,
 } from "../azureTtsPlayer";
@@ -46,7 +49,9 @@ const COPY = {
     auto: "Auto detect",
     english: "English",
     telugu: "తెలుగు",
-    voiceReplies: "Read replies aloud",
+    voiceOn: "Voice ON",
+    voiceOff: "Voice OFF",
+    speechNotConfigured: "Speech is not configured. Text chat is still available.",
     privacy: "Do not include patient identifiers or private health details in text or images.",
     ask: "Ask me anything!",
     micBlocked: "Microphone permission was denied.",
@@ -74,7 +79,9 @@ const COPY = {
     auto: "భాష గుర్తించు",
     english: "English",
     telugu: "తెలుగు",
-    voiceReplies: "సమాధానాన్ని వినిపించు",
+    voiceOn: "వాయిస్ ఆన్",
+    voiceOff: "వాయిస్ ఆఫ్",
+    speechNotConfigured: "వాయిస్ సేవ అందుబాటులో లేదు. టెక్స్ట్ చాట్ ఉపయోగించవచ్చు.",
     privacy: "సందేశాలు లేదా చిత్రాల్లో రోగి గుర్తింపు వివరాలు లేదా వ్యక్తిగత వైద్య సమాచారాన్ని చేర్చవద్దు.",
     ask: "నన్ను ఏదైనా అడగండి!",
     micBlocked: "మైక్రోఫోన్ అనుమతి నిరాకరించబడింది.",
@@ -89,30 +96,51 @@ function detectReplyLocale(text, preference) {
 }
 
 export default function FloatingAssistant() {
+  const { user } = useAuth();
+  const { pathname } = useLocation();
   const { language: appLanguage } = useLanguage();
   const voice = useGlobalVoice();
+  const voiceAllowed = user?.role === "HEALTH_WORKER"
+    && (pathname === "/health-worker" || pathname.startsWith("/health-worker/"));
   const [open, setOpen] = useState(false);
   const [mascotAvailable, setMascotAvailable] = useState(true);
   const [locale, setLocale] = useState("auto");
-  const [voiceReplies, setVoiceReplies] = useState(true);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState([]);
   const [selectedImage, setSelectedImage] = useState(null);
   const [imageError, setImageError] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [voiceError, setVoiceError] = useState("");
   const [micMessage, setMicMessage] = useState("");
   const scrollRef = useRef(null);
   const imageInputRef = useRef(null);
   const previewUrlsRef = useRef(new Set());
+  const voiceAllowedRef = useRef(voiceAllowed);
+  const voiceEnabledRef = useRef(voiceEnabled);
+  const audioUnlockedRef = useRef(false);
+  voiceAllowedRef.current = voiceAllowed;
+  voiceEnabledRef.current = voiceEnabled;
   const labelLocale = locale === "te" ? "te" : appLanguage === "te" ? "te" : "en";
   const copy = COPY[labelLocale];
   const speechLocale = normalizeSpeechLocale(locale === "auto" ? appLanguage : locale);
   const speech = useAzureSpeechRecognition({
     lang: speechLocale,
-    enabled: open && voice.speechConfigured !== false,
+    enabled: open && voiceAllowed && voiceEnabled && voice.speechConfigured !== false,
   });
   const abortSpeech = speech.abort;
+  const setPlaybackPhase = voice.setPlaybackPhase;
+  const stopVoice = useCallback(() => {
+    voiceEnabledRef.current = false;
+    audioUnlockedRef.current = false;
+    setVoiceEnabled(false);
+    setVoiceError("");
+    setMicMessage("");
+    abortSpeech();
+    cancelAzureSpeech();
+    setPlaybackPhase("idle");
+  }, [abortSpeech, setPlaybackPhase]);
 
   const greeting = useMemo(() => ({
     role: "assistant",
@@ -121,18 +149,26 @@ export default function FloatingAssistant() {
   const visibleMessages = messages.length ? messages : [greeting];
 
   useEffect(() => {
-    if (speech.transcript) {
+    if (voiceAllowed && voiceEnabled && speech.transcript) {
       setDraft(speech.transcript);
       setMicMessage("");
     }
-  }, [speech.transcript]);
+  }, [speech.transcript, voiceAllowed, voiceEnabled]);
 
   useEffect(() => {
+    if (!voiceAllowed || !voiceEnabled) {
+      setMicMessage("");
+      return;
+    }
     if (speech.errorKey === "voice.micDenied") setMicMessage(copy.micBlocked);
     else if (speech.errorKey === "voice.micUnavailable" || speech.errorKey === "voice.unsupported") {
       setMicMessage(copy.micUnavailable);
     }
-  }, [copy.micBlocked, copy.micUnavailable, speech.errorKey]);
+  }, [copy.micBlocked, copy.micUnavailable, speech.errorKey, voiceAllowed, voiceEnabled]);
+
+  useEffect(() => {
+    if (!voiceAllowed) stopVoice();
+  }, [stopVoice, voiceAllowed]);
 
   useEffect(() => {
     const node = scrollRef.current;
@@ -141,6 +177,7 @@ export default function FloatingAssistant() {
 
   useEffect(() => () => {
     abortSpeech();
+    cancelAzureSpeech();
   }, [abortSpeech]);
 
   useEffect(() => () => {
@@ -185,6 +222,7 @@ export default function FloatingAssistant() {
   };
 
   const toggleListening = async () => {
+    if (!voiceAllowedRef.current || !voiceEnabledRef.current) return;
     setMicMessage("");
     if (speech.status === "listening") {
       speech.stop();
@@ -195,6 +233,27 @@ export default function FloatingAssistant() {
       return;
     }
     await speech.start();
+  };
+
+  const toggleVoice = async () => {
+    if (!voiceAllowedRef.current) return;
+    if (voiceEnabledRef.current) {
+      stopVoice();
+      return;
+    }
+
+    setVoiceError("");
+    let unlocked = false;
+    try {
+      unlocked = await unlockAzureAudio();
+    } catch {
+      unlocked = false;
+    }
+    if (!voiceAllowedRef.current) return;
+    audioUnlockedRef.current = unlocked;
+    voiceEnabledRef.current = true;
+    setVoiceEnabled(true);
+    if (!unlocked) setVoiceError(copy.voiceUnavailable);
   };
 
   const sendMessage = async (event) => {
@@ -219,23 +278,19 @@ export default function FloatingAssistant() {
       ? appLanguage
       : locale;
     const replyLanguage = detectReplyLocale(text, requestLocale);
+    const shouldSpeak = voiceAllowedRef.current
+      && voiceEnabledRef.current
+      && voice.speechConfigured
+      && audioUnlockedRef.current;
     setMessages(nextMessages);
     setDraft("");
     setSelectedImage(null);
     setImageError("");
     setError("");
+    setVoiceError("");
     setBusy(true);
 
     try {
-      let audioUnlocked = false;
-      if (voiceReplies && voice.speechConfigured) {
-        try {
-          audioUnlocked = await unlockAzureAudio();
-        } catch {
-          audioUnlocked = false;
-        }
-      }
-
       let response;
       if (image) {
         const formData = new FormData();
@@ -256,12 +311,18 @@ export default function FloatingAssistant() {
       }
       const updatedMessages = [...nextMessages, { role: "assistant", content: reply }].slice(-12);
       setMessages(updatedMessages);
-      if (voiceReplies && voice.speechConfigured && audioUnlocked) {
+      if (shouldSpeak
+          && voiceAllowedRef.current
+          && voiceEnabledRef.current
+          && voice.speechConfigured
+          && audioUnlockedRef.current) {
         voice.setPlaybackPhase("speaking");
         try {
           await speakAzureText(reply, { lang: normalizeSpeechLocale(replyLanguage) });
         } catch {
-          setError(copy.voiceUnavailable);
+          if (voiceAllowedRef.current && voiceEnabledRef.current) {
+            setVoiceError(copy.voiceUnavailable);
+          }
         } finally {
           voice.setPlaybackPhase("idle");
         }
@@ -283,7 +344,9 @@ export default function FloatingAssistant() {
   };
 
   const closeAssistant = () => {
-    if (speech.status === "listening") abortSpeech();
+    abortSpeech();
+    cancelAzureSpeech();
+    voice.setPlaybackPhase("idle");
     setOpen(false);
   };
 
@@ -318,17 +381,23 @@ export default function FloatingAssistant() {
                 <option value="te">{copy.telugu}</option>
               </select>
             </label>
-            <button
-              type="button"
-              className={`floating-assistant-voice-toggle ${voiceReplies ? "is-on" : ""}`}
-              onClick={() => setVoiceReplies((current) => !current)}
-              aria-pressed={voiceReplies}
-              title={copy.voiceReplies}
-            >
-              {voiceReplies ? <Volume2 size={16} /> : <VolumeX size={16} />}
-              <span>{copy.voiceReplies}</span>
-            </button>
+            {voiceAllowed && (
+              <button
+                type="button"
+                className={`floating-assistant-voice-toggle ${voiceEnabled ? "is-on" : ""}`}
+                onClick={toggleVoice}
+                aria-pressed={voiceEnabled}
+                aria-label={voiceEnabled ? copy.voiceOn : copy.voiceOff}
+                title={voiceEnabled ? copy.voiceOn : copy.voiceOff}
+              >
+                {voiceEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
+                <span>{voiceEnabled ? copy.voiceOn : copy.voiceOff}</span>
+              </button>
+            )}
           </div>
+          {voiceAllowed && voiceEnabled && voice.speechConfigured === false && (
+            <p className="floating-assistant-error" role="status">{copy.speechNotConfigured}</p>
+          )}
 
           <div className="floating-assistant-messages" ref={scrollRef} aria-live="polite">
             {visibleMessages.map((message, index) => (
@@ -347,14 +416,14 @@ export default function FloatingAssistant() {
             )}
           </div>
 
-          {(error || imageError || micMessage || speech.errorKey) && (
+          {(error || imageError || (voiceAllowed && (voiceError || micMessage || (voiceEnabled && speech.errorKey)))) && (
             <p className="floating-assistant-error" role="status">
-              {error || imageError || micMessage || (
+              {error || imageError || voiceError || micMessage || (
                 speech.errorKey === "voice.micDenied" ? copy.micBlocked : copy.micUnavailable
               )}
             </p>
           )}
-          {speech.status === "listening" && (
+          {voiceAllowed && voiceEnabled && speech.status === "listening" && (
             <p className="floating-assistant-listening" role="status">{copy.listening}</p>
           )}
 
@@ -408,16 +477,18 @@ export default function FloatingAssistant() {
               >
                 <ImagePlus size={18} aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                className={`floating-assistant-action mic ${speech.status === "listening" ? "is-listening" : ""}`}
-                onClick={toggleListening}
-                disabled={busy || voice.speechConfigured === false}
-                aria-label={speech.status === "listening" ? copy.stopListening : copy.startListening}
-                title={speech.status === "listening" ? copy.stopListening : copy.startListening}
-              >
-                {speech.status === "listening" ? <MicOff size={18} /> : <Mic size={18} />}
-              </button>
+              {voiceAllowed && (
+                <button
+                  type="button"
+                  className={`floating-assistant-action mic ${speech.status === "listening" ? "is-listening" : ""}`}
+                  onClick={toggleListening}
+                  disabled={busy || !voiceEnabled || voice.speechConfigured === false}
+                  aria-label={speech.status === "listening" ? copy.stopListening : copy.startListening}
+                  title={speech.status === "listening" ? copy.stopListening : copy.startListening}
+                >
+                  {speech.status === "listening" ? <MicOff size={18} /> : <Mic size={18} />}
+                </button>
+              )}
               <button
                 type="submit"
                 className="floating-assistant-action send"

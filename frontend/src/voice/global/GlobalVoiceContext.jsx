@@ -40,6 +40,8 @@ export function GlobalVoiceProvider({ children }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const healthWorkerVoiceActive = user?.role === "HEALTH_WORKER"
+    && (location.pathname === "/health-worker" || location.pathname.startsWith("/health-worker/"));
 
   const [voiceEnabled, setVoiceEnabledState] = useState(readStoredEnabled);
   const [voiceLocale, setVoiceLocaleState] = useState(readStoredLocale);
@@ -59,6 +61,14 @@ export function GlobalVoiceProvider({ children }) {
 
   useEffect(() => {
     let cancelled = false;
+    if (!healthWorkerVoiceActive) {
+      setSpeechConfigured(false);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setSpeechConfigured(null);
     (async () => {
       try {
         const status = await fetchSpeechStatus();
@@ -70,7 +80,7 @@ export function GlobalVoiceProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [healthWorkerVoiceActive]);
 
   const setVoiceEnabled = useCallback((next) => {
     const value = Boolean(next);
@@ -106,6 +116,10 @@ export function GlobalVoiceProvider({ children }) {
       /* ignore */
     }
   }, []);
+
+  useEffect(() => {
+    if (!healthWorkerVoiceActive) setVoiceEnabled(false);
+  }, [healthWorkerVoiceActive, setVoiceEnabled]);
 
   const stopEverything = useCallback(() => {
     cancelAzureSpeech();

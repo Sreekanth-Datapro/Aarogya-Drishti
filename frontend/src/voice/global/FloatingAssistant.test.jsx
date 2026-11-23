@@ -1,12 +1,32 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import FloatingAssistant from "./FloatingAssistant";
 import api from "../../services/api";
-import { unlockAzureAudio } from "../azureTtsPlayer";
+import {
+  cancelAzureSpeech,
+  speakAzureText,
+  unlockAzureAudio,
+} from "../azureTtsPlayer";
+
+let mockUserRole = "SPECIALIST";
+let mockPathname = "/specialist/referrals";
+let mockSpeechConfigured = true;
+const mockSpeechStart = jest.fn();
+const mockSpeechStop = jest.fn();
+const mockSpeechAbort = jest.fn();
 
 jest.mock("../../services/api", () => ({
   __esModule: true,
   default: { post: jest.fn() },
+}));
+
+jest.mock("../../context/AuthContext", () => ({
+  useAuth: () => ({ user: { role: mockUserRole } }),
+}));
+
+jest.mock("react-router-dom", () => ({
+  ...jest.requireActual("react-router-dom"),
+  useLocation: () => ({ pathname: mockPathname }),
 }));
 
 jest.mock("../../i18n/LanguageContext", () => ({
@@ -15,7 +35,7 @@ jest.mock("../../i18n/LanguageContext", () => ({
 
 jest.mock("./GlobalVoiceContext", () => ({
   useGlobalVoice: () => ({
-    speechConfigured: true,
+    speechConfigured: mockSpeechConfigured,
     sessionActive: false,
     navListening: false,
     setPlaybackPhase: jest.fn(),
@@ -26,9 +46,9 @@ jest.mock("../useAzureSpeechRecognition", () => () => ({
   status: "idle",
   transcript: "",
   errorKey: "",
-  start: jest.fn(),
-  stop: jest.fn(),
-  abort: jest.fn(),
+  start: mockSpeechStart,
+  stop: mockSpeechStop,
+  abort: mockSpeechAbort,
 }));
 
 jest.mock("../azureTtsPlayer", () => ({
@@ -38,6 +58,9 @@ jest.mock("../azureTtsPlayer", () => ({
 }));
 
 beforeEach(() => {
+  mockUserRole = "SPECIALIST";
+  mockPathname = "/specialist/referrals";
+  mockSpeechConfigured = true;
   jest.clearAllMocks();
 });
 
@@ -90,17 +113,18 @@ test("sends a chat message through the authenticated assistant API", async () =>
   });
 });
 
-test("sends text even when audio unlock fails", async () => {
+test("keeps text chat available without exposing voice to other roles", async () => {
   api.post.mockResolvedValue({
     data: {
       reply: "Hello!",
       model_information: { provider: "cloudflare-workers-ai" },
     },
   });
-  unlockAzureAudio.mockRejectedValueOnce(new Error("Audio is unavailable"));
   render(<FloatingAssistant />);
 
   fireEvent.click(screen.getByRole("button", { name: "Open Aarogya assistant" }));
+  expect(screen.queryByRole("button", { name: "Voice OFF" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Start voice input" })).not.toBeInTheDocument();
   fireEvent.change(screen.getByRole("textbox", { name: "Type a message…" }), {
     target: { value: "Hello" },
   });
@@ -116,7 +140,128 @@ test("sends text even when audio unlock fails", async () => {
       { timeout: 60000 }
     );
     expect(screen.getByText("Hello!")).toBeInTheDocument();
+    expect(speakAzureText).not.toHaveBeenCalled();
   });
+});
+
+test.each([
+  "DISTRICT_ADMIN",
+  "MEDICAL_OFFICER",
+  "SPECIALIST",
+  "SYSTEM_ADMIN",
+  "SUPER_ADMIN",
+  "NAVIGATOR",
+  "HOSPITAL_STAFF",
+])("hides chatbot voice controls for %s", (role) => {
+  mockUserRole = role;
+  mockPathname = "/health-worker/patients";
+  mockSpeechConfigured = false;
+  render(<FloatingAssistant />);
+
+  fireEvent.click(screen.getByRole("button", { name: "Open Aarogya assistant" }));
+  expect(screen.queryByRole("button", { name: "Voice OFF" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Start voice input" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/Speech is not configured/)).not.toBeInTheDocument();
+});
+
+test("limits Health Worker voice controls to Health Worker module routes", () => {
+  mockUserRole = "HEALTH_WORKER";
+  mockPathname = "/dashboard";
+  render(<FloatingAssistant />);
+
+  fireEvent.click(screen.getByRole("button", { name: "Open Aarogya assistant" }));
+  expect(screen.queryByRole("button", { name: "Voice OFF" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Start voice input" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/Speech is not configured/)).not.toBeInTheDocument();
+});
+
+test("supports voice input and spoken replies in the Health Worker chatbot", async () => {
+  mockUserRole = "HEALTH_WORKER";
+  mockPathname = "/health-worker/patients";
+  unlockAzureAudio.mockResolvedValueOnce(true);
+  api.post.mockResolvedValue({
+    data: {
+      reply: "Aarogya Drishti supports oral screening.",
+      model_information: { provider: "cloudflare-workers-ai" },
+    },
+  });
+  render(<FloatingAssistant />);
+  fireEvent.click(screen.getByRole("button", { name: "Open Aarogya assistant" }));
+
+  const voiceToggle = screen.getByRole("button", { name: "Voice OFF" });
+  expect(screen.getByRole("button", { name: "Start voice input" })).toBeDisabled();
+  fireEvent.click(voiceToggle);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Voice ON" })).toBeInTheDocument());
+  expect(unlockAzureAudio).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Start voice input" })).toBeEnabled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Start voice input" }));
+  expect(mockSpeechStart).toHaveBeenCalledTimes(1);
+
+  fireEvent.change(screen.getByRole("textbox", { name: "Type a message…" }), {
+    target: { value: "What is Aarogya Drishti?" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+  await waitFor(() => {
+    expect(speakAzureText).toHaveBeenCalledWith(
+      "Aarogya Drishti supports oral screening.",
+      { lang: "en-IN" },
+    );
+  });
+});
+
+test("stops voice and resets the toggle when leaving the Health Worker module", async () => {
+  mockUserRole = "HEALTH_WORKER";
+  mockPathname = "/health-worker/patients";
+  const { rerender } = render(<FloatingAssistant />);
+  fireEvent.click(screen.getByRole("button", { name: "Open Aarogya assistant" }));
+  fireEvent.click(screen.getByRole("button", { name: "Voice OFF" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Voice ON" })).toBeInTheDocument());
+
+  mockPathname = "/specialist/referrals";
+  rerender(<FloatingAssistant />);
+  expect(screen.queryByRole("button", { name: "Voice ON" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Start voice input" })).not.toBeInTheDocument();
+  expect(cancelAzureSpeech).toHaveBeenCalled();
+
+  mockPathname = "/health-worker/patients";
+  rerender(<FloatingAssistant />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Voice OFF" })).toBeInTheDocument());
+});
+
+test("does not speak a chatbot reply that arrives after leaving the Health Worker module", async () => {
+  mockUserRole = "HEALTH_WORKER";
+  mockPathname = "/health-worker/patients";
+  unlockAzureAudio.mockResolvedValueOnce(true);
+  let resolveReply;
+  api.post.mockReturnValueOnce(new Promise((resolve) => {
+    resolveReply = resolve;
+  }));
+  const { rerender } = render(<FloatingAssistant />);
+
+  fireEvent.click(screen.getByRole("button", { name: "Open Aarogya assistant" }));
+  fireEvent.click(screen.getByRole("button", { name: "Voice OFF" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Voice ON" })).toBeInTheDocument());
+  fireEvent.change(screen.getByRole("textbox", { name: "Type a message…" }), {
+    target: { value: "Hello" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+  mockPathname = "/specialist/referrals";
+  rerender(<FloatingAssistant />);
+  await waitFor(() => expect(cancelAzureSpeech).toHaveBeenCalled());
+
+  await act(async () => {
+    resolveReply({
+      data: {
+        reply: "A delayed reply.",
+        model_information: { provider: "cloudflare-workers-ai" },
+      },
+    });
+  });
+  await waitFor(() => expect(screen.getByText("A delayed reply.")).toBeInTheDocument());
+  expect(speakAzureText).not.toHaveBeenCalled();
 });
 
 test("previews and submits an image with its text prompt using multipart form data", async () => {

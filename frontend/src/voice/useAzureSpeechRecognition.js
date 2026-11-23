@@ -45,6 +45,7 @@ export default function useAzureSpeechRecognition({
   const startedAtRef = useRef(0);
   const stopTimerRef = useRef(null);
   const finishingRef = useRef(false);
+  const startGenerationRef = useRef(0);
 
   useEffect(() => {
     const next = normalizeSpeechLocale(lang);
@@ -95,7 +96,23 @@ export default function useAzureSpeechRecognition({
     hardStopTracks();
   }, [hardStopTracks]);
 
-  useEffect(() => () => teardown(), [teardown]);
+  useEffect(() => () => {
+    startGenerationRef.current += 1;
+    teardown();
+  }, [teardown]);
+
+  const abort = useCallback(() => {
+    startGenerationRef.current += 1;
+    teardown();
+    statusRef.current = "idle";
+    chunksRef.current = [];
+    speakingRef.current = false;
+    silenceStartedRef.current = 0;
+    setStatus("idle");
+    setTranscript("");
+    setInterimTranscript("");
+    setErrorKey("");
+  }, [teardown]);
 
   const finishAndRecognize = useCallback(async () => {
     if (finishingRef.current) return;
@@ -173,6 +190,8 @@ export default function useAzureSpeechRecognition({
       return;
     }
 
+    const generation = startGenerationRef.current + 1;
+    startGenerationRef.current = generation;
     teardown();
     chunksRef.current = [];
     speakingRef.current = false;
@@ -187,6 +206,16 @@ export default function useAzureSpeechRecognition({
           noiseSuppression: true,
         },
       });
+      if (generation !== startGenerationRef.current || !enabled) {
+        stream.getTracks().forEach((track) => {
+          try {
+            track.stop();
+          } catch {
+            /* ignore */
+          }
+        });
+        return;
+      }
       streamRef.current = stream;
 
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -243,6 +272,7 @@ export default function useAzureSpeechRecognition({
         if (statusRef.current === "listening") void finishAndRecognize();
       }, MAX_MS + 200);
     } catch (error) {
+      if (generation !== startGenerationRef.current) return;
       teardown();
       setStatus("idle");
       const name = String(error?.name || "");
@@ -291,7 +321,7 @@ export default function useAzureSpeechRecognition({
     clear,
     setTranscript: setTranscriptManual,
     /** Hard abort without uploading (page leave / cancel). */
-    abort: teardown,
+    abort,
   }), [
     supported,
     enabled,
@@ -303,6 +333,6 @@ export default function useAzureSpeechRecognition({
     stop,
     clear,
     setTranscriptManual,
-    teardown,
+    abort,
   ]);
 }

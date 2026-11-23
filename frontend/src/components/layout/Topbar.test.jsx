@@ -57,6 +57,12 @@ beforeEach(() => {
   api.post.mockResolvedValue({ data: { success: true } });
 });
 
+test("does not render a global voice control in the topbar", () => {
+  renderTopbar();
+
+  expect(screen.queryByRole("button", { name: /Voice ON|Voice OFF/ })).not.toBeInTheDocument();
+});
+
 test("bell loads the unread count, marks a notification read and opens its in-app destination", async () => {
   renderTopbar();
 

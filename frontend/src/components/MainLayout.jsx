@@ -6,8 +6,6 @@ import Sidebar from "./layout/Sidebar";
 import Topbar from "./layout/Topbar";
 import MobileBottomNavigation from "./layout/MobileBottomNavigation";
 import { GlobalVoiceProvider } from "../voice/global/GlobalVoiceContext";
-import GlobalVoiceSession from "../voice/global/GlobalVoiceSession";
-import GlobalVoicePageAssist from "../voice/global/GlobalVoicePageAssist";
 import FloatingAssistant from "../voice/global/FloatingAssistant";
 
 // Title shown in the top bar for each page address
@@ -149,8 +147,6 @@ function MainLayout() {
 
         <div className="app-main">
           <Topbar title={title} user={user} menuOpen={menuOpen} onMenuClick={() => setMenuOpen(true)} />
-          <GlobalVoiceSession />
-          <GlobalVoicePageAssist />
 
           <main className="page" id="main-content">
             <Outlet />

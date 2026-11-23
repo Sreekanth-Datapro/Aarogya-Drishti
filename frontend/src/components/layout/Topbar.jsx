@@ -17,8 +17,6 @@ import { useLanguage } from "../../i18n/LanguageContext";
 import { useAuth } from "../../context/AuthContext";
 import { formatLocalizedDate, formatLocalizedDateTime, getRoleLabel } from "../../i18n/displayLabels";
 import api from "../../services/api";
-import GlobalVoiceHeaderControl from "../../voice/global/GlobalVoiceHeaderControl";
-import { useGlobalVoiceOptional } from "../../voice/global/GlobalVoiceContext";
 import usePwaInstall from "../../pwa/usePwaInstall";
 import "./Topbar.css";
 
@@ -122,7 +120,6 @@ export default function Topbar({ title, user, menuOpen, onMenuClick }) {
   const { t, language, setLanguage } = useLanguage();
   const { canPrompt, showIosHelp, install } = usePwaInstall();
   const showInstallHint = canPrompt || showIosHelp;
-  const globalVoice = useGlobalVoiceOptional();
   const { logout, isOffline } = useAuth();
   const navigate = useNavigate();
   const clock = useLiveClock();
@@ -258,9 +255,6 @@ export default function Topbar({ title, user, menuOpen, onMenuClick }) {
           </span>
         </div>
 
-        {/* Global Voice Receptionist (Sarvam) — explicit user activation only */}
-        <GlobalVoiceHeaderControl key="global-voice-header" />
-
         {/* PWA install — only when browser can prompt or iOS Add-to-Home-Screen help applies */}
         {showInstallHint ? (
           canPrompt ? (
@@ -308,7 +302,6 @@ export default function Topbar({ title, user, menuOpen, onMenuClick }) {
                 className={`dropdown-item ${language === "en" ? "active" : ""}`}
                 onClick={() => {
                   setLanguage("en");
-                  globalVoice?.setVoiceLocale?.("en");
                   setLangOpen(false);
                 }}
               >
@@ -320,7 +313,6 @@ export default function Topbar({ title, user, menuOpen, onMenuClick }) {
                 className={`dropdown-item ${language === "te" ? "active" : ""}`}
                 onClick={() => {
                   setLanguage("te");
-                  globalVoice?.setVoiceLocale?.("te");
                   setLangOpen(false);
                 }}
               >

@@ -14,48 +14,85 @@ function escapeHtml(value) {
   })[character]);
 }
 
-function getSmtpSettings() {
-  const { SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASSWORD, SMTP_FROM } = process.env;
-  const port = Number(SMTP_PORT);
-  if (
-    !SMTP_HOST || !SMTP_USER || !SMTP_PASSWORD || !SMTP_FROM
-    || !Number.isInteger(port) || port < 1 || port > 65535
-    || !["true", "false"].includes(String(SMTP_SECURE || "").toLowerCase())
-  ) {
-    return null;
+function readEnv(...names) {
+  for (const name of names) {
+    const value = process.env[name];
+    if (typeof value === "string" && value.trim()) return value.trim();
   }
+  return "";
+}
+
+function getSmtpSettings() {
+  const host = readEnv("SMTP_HOST");
+  const user = readEnv("SMTP_USER");
+  // Local development uses SMTP_PASSWORD and SMTP_FROM.
+  // Render was configured with SMTP_PASS and EMAIL_FROM.
+  const password = readEnv("SMTP_PASSWORD", "SMTP_PASS");
+  const from = readEnv("SMTP_FROM", "EMAIL_FROM");
+  const secureRaw = String(process.env.SMTP_SECURE || "").trim().toLowerCase();
+  const port = Number(String(process.env.SMTP_PORT || "").trim());
+  const missing = [
+    !host && "SMTP_HOST",
+    !user && "SMTP_USER",
+    !password && "SMTP_PASSWORD or SMTP_PASS",
+    !from && "SMTP_FROM or EMAIL_FROM",
+    (!Number.isInteger(port) || port < 1 || port > 65535) && "SMTP_PORT",
+    !["true", "false"].includes(secureRaw) && "SMTP_SECURE",
+  ].filter(Boolean);
+  if (missing.length) return { missing };
   return {
-    host: SMTP_HOST,
+    host,
     port,
-    secure: String(SMTP_SECURE).toLowerCase() === "true",
-    auth: { user: SMTP_USER, pass: SMTP_PASSWORD },
-    from: SMTP_FROM,
+    secure: secureRaw === "true",
+    auth: { user, pass: password },
+    from,
   };
 }
 
-// Sends one email. SMTP error details are never returned or logged,
-// because they could contain the message content.
+function sanitizeSmtpDetail(error, password) {
+  const raw = [error?.response, error?.message].filter((part) => typeof part === "string").join(" ");
+  const redacted = password ? raw.split(password).join("[redacted]") : raw;
+  return redacted.replace(/\s+/g, " ").slice(0, 300);
+}
+
+function logSmtpFailure(error, password) {
+  console.error("[email] delivery failed", {
+    code: error?.code || "SMTP_ERROR",
+    responseCode: error?.responseCode || null,
+    command: error?.command || null,
+    response: sanitizeSmtpDetail(error, password),
+  });
+}
+
+// Sends one email. SMTP passwords and message bodies are never returned.
+// Sanitized provider codes are logged so a host such as Render can be diagnosed.
 async function sendEmail(to, message) {
   const settings = getSmtpSettings();
-  if (!settings) return failure("NOT_CONFIGURED", "Email delivery is not configured.");
+  if (settings.missing) {
+    console.error("[email] SMTP is not configured", { missing: settings.missing });
+    return failure("NOT_CONFIGURED", "Email delivery is not configured.");
+  }
   if (!to) return failure("NOT_CONFIGURED", "No email address is available.");
 
+  const transporter = nodemailer.createTransport({
+    host: settings.host,
+    port: settings.port,
+    secure: settings.secure,
+    // Without implicit TLS (e.g. port 587) STARTTLS is mandatory: never send
+    // login details or the SMTP password over an unencrypted connection.
+    requireTLS: !settings.secure,
+    auth: { user: settings.auth.user, pass: settings.auth.pass },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 10000,
+  });
+
   try {
-    const transporter = nodemailer.createTransport({
-      host: settings.host,
-      port: settings.port,
-      secure: settings.secure,
-      // Without implicit TLS (e.g. port 587) STARTTLS is mandatory: never send
-      // login details or the SMTP password over an unencrypted connection.
-      requireTLS: !settings.secure,
-      auth: { user: settings.auth.user, pass: settings.auth.pass },
-      connectionTimeout: 10000,
-      greetingTimeout: 10000,
-      socketTimeout: 10000,
-    });
+    await transporter.verify();
     await transporter.sendMail({ from: settings.from, to, ...message });
     return { success: true, status: "SENT", message: "Email sent." };
-  } catch {
+  } catch (error) {
+    logSmtpFailure(error, settings.auth.pass);
     return failure("FAILED", "Email delivery failed. Check the SMTP configuration and try again.");
   }
 }

@@ -1,7 +1,8 @@
 const mockSendMail = jest.fn();
+const mockVerify = jest.fn();
 
 jest.mock("nodemailer", () => ({
-  createTransport: jest.fn(() => ({ sendMail: mockSendMail })),
+  createTransport: jest.fn(() => ({ verify: mockVerify, sendMail: mockSendMail })),
 }));
 
 const emailTransport = require("../../services/emailTransport");
@@ -13,7 +14,9 @@ const SMTP_KEYS = [
   "SMTP_SECURE",
   "SMTP_USER",
   "SMTP_PASSWORD",
+  "SMTP_PASS",
   "SMTP_FROM",
+  "EMAIL_FROM",
 ];
 let savedEnvironment;
 
@@ -27,7 +30,10 @@ beforeEach(() => {
     SMTP_PASSWORD: "test-password",
     SMTP_FROM: "Aarogya Drishti <no-reply@example.test>",
   });
+  delete process.env.SMTP_PASS;
+  delete process.env.EMAIL_FROM;
   mockSendMail.mockReset().mockResolvedValue({});
+  mockVerify.mockReset().mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -94,11 +100,65 @@ test("does not expose the temporary password or SMTP details when sending fails"
 
 test("reports missing SMTP configuration without attempting delivery", async () => {
   delete process.env.SMTP_PASSWORD;
+  delete process.env.SMTP_PASS;
   await expect(emailTransport.sendSetupEmail({
     user: { full_name: "Admin", email: "admin@example.test" },
     setupUrl: "https://example.test/setup",
   })).resolves.toMatchObject({ success: false, status: "NOT_CONFIGURED" });
+  expect(mockVerify).not.toHaveBeenCalled();
   expect(mockSendMail).not.toHaveBeenCalled();
+});
+
+test("accepts Render aliases SMTP_PASS and EMAIL_FROM", async () => {
+  delete process.env.SMTP_PASSWORD;
+  delete process.env.SMTP_FROM;
+  process.env.SMTP_PASS = "render-app-password";
+  process.env.EMAIL_FROM = "noreply@example.test";
+
+  const result = await emailTransport.sendSetupEmail({
+    user: { full_name: "Admin", email: "admin@example.test" },
+    setupUrl: "https://example.test/setup",
+  });
+
+  expect(result).toEqual({ success: true, status: "SENT", message: "Email sent." });
+  expect(nodemailer.createTransport).toHaveBeenCalledWith(expect.objectContaining({
+    host: "smtp.example.test",
+    port: 587,
+    secure: false,
+    requireTLS: true,
+    auth: { user: "test-user", pass: "render-app-password" },
+  }));
+  expect(mockVerify).toHaveBeenCalled();
+  expect(mockSendMail).toHaveBeenCalledWith(expect.objectContaining({
+    from: "noreply@example.test",
+    to: "admin@example.test",
+  }));
+});
+
+test("logs a sanitized SMTP code when verify fails and does not return it", async () => {
+  const error = Object.assign(new Error("535 auth failed for render-app-password"), {
+    code: "EAUTH",
+    responseCode: 535,
+    command: "AUTH",
+    response: "535-5.7.8 Username and Password not accepted",
+  });
+  mockVerify.mockRejectedValue(error);
+  const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+  const result = await emailTransport.sendSetupEmail({
+    user: { full_name: "Admin", email: "admin@example.test" },
+    setupUrl: "https://example.test/setup",
+  });
+
+  expect(result).toMatchObject({ success: false, status: "FAILED" });
+  expect(JSON.stringify(result)).not.toContain("test-password");
+  expect(JSON.stringify(result)).not.toContain("535");
+  expect(mockSendMail).not.toHaveBeenCalled();
+  const logged = JSON.stringify(errorSpy.mock.calls);
+  expect(logged).toContain("EAUTH");
+  expect(logged).toContain("535");
+  expect(logged).not.toContain("test-password");
+  errorSpy.mockRestore();
 });
 
 test("does not expose SMTP error details", async () => {
